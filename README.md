@@ -16,9 +16,9 @@ plus Free/Pro subscription plan limits.
 - Register/login, create workspace, switch between workspaces
 - Member invite by email/link, role change (owner/admin/manager/employee), remove member
 - Tenant isolation: another company's data returns 404 (covered by tests)
-- Departments + employee profiles
+- Departments (create/rename/delete) + employee profiles, workspace rename, profile page
 - Attendance check-in/out, daily list, monthly summary
-- Leave types with yearly balance, apply/approve/reject/cancel, overlap protection
+- Leave types (create/edit days) with yearly balance, apply/approve/reject/cancel, overlap protection
 - Pinned announcements, audit log (owner/admin tab in the UI)
 - Free plan 5 members / Pro plan 50 members (plan config is the single source)
 - Demo checkout when no Stripe key is set; signed webhook handler does the upgrade

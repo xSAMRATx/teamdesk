@@ -16,6 +16,7 @@ export function Layout({ children }: { children:ReactNode }) {
         <Link to="/" className="flex items-center gap-2 text-lg font-extrabold"><span className="grid h-9 w-9 place-items-center rounded-xl bg-brand-600 text-white">T</span>TeamDesk</Link>
         <nav className="flex items-center gap-2 text-sm" aria-label="Main">
           {user && <NavLink to="/workspaces" className="hidden rounded-lg px-3 py-2 font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 sm:block">Workspaces</NavLink>}
+          {user && <NavLink to="/profile" className="hidden rounded-lg px-3 py-2 font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 sm:block">Profile</NavLink>}
           {user?.is_super_admin && <NavLink to="/super-admin" className="hidden rounded-lg px-3 py-2 font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 sm:block">Super Admin</NavLink>}
           <button onClick={toggle} aria-label="Toggle dark mode" className="rounded-lg px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800">{dark?'☀️':'🌙'}</button>
           {user ? <>

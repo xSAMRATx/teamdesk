@@ -49,6 +49,7 @@ class TenantController extends ApiController {
   $role = $this->ctx->manage($request->user(), $tenant);
   $data = $request->validate(['name'=>['required','string','max:100']]);
   $tenant->update($data);
+  $this->audit->log($tenant->id,$request->user()->id,'workspace.renamed',['name'=>$data['name']]);
   return $this->ok($this->tenantData($tenant->loadCount('members'), $role->value),'Workspace updated.');
  }
  public function members(Request $request, Tenant $tenant): JsonResponse {

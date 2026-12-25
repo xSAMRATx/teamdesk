@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, apiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { Announcement, Attendance, AuditLog, Department, Leave, LeaveType, Member, Paginated, Plan, Workspace } from '../lib/types';
+import { Announcement, Attendance, AuditLog, BillingTransaction, DashboardData, Department, Leave, LeaveType, Member, Paginated, Plan, Workspace } from '../lib/types';
 import { dateOnly, dateTime, money } from '../lib/format';
 import { Badge, Button, Card, EmptyState, Input, Modal, Select, SkeletonGrid, StatCard, Textarea, statusTone } from '../components/ui';
 type Tab = 'overview'|'employees'|'attendance'|'leave'|'announcements'|'billing'|'audit';
@@ -27,7 +27,7 @@ export function WorkspacePage() {
         className={`whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold ${tab===key?'bg-brand-600 text-white':'bg-white hover:bg-zinc-100 dark:bg-zinc-900 dark:hover:bg-zinc-800'}`}>{label}</button>)}
     </div>
     <div className="mt-6">
-      {tab==='overview' && <Overview slug={slug!} data={dash.data} />}
+      {tab==='overview' && <Overview slug={slug!} data={dash.data} workspace={w} />}
       {tab==='employees' && <Employees slug={slug!} workspace={w} />}
       {tab==='attendance' && <AttendanceTab slug={slug!} />}
       {tab==='leave' && <LeaveTab slug={slug!} workspace={w} />}
@@ -41,11 +41,15 @@ function Notice({ error, success }: { error?:string; success?:string }) {
   return <>{error && <p role="alert" className="mb-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">{error}</p>}
   {success && <p className="mb-4 rounded-xl bg-brand-50 px-4 py-3 text-sm text-brand-700 dark:bg-brand-700/20 dark:text-brand-100">{success}</p>}</>;
 }
-function Overview({ slug, data }: { slug:string; data:any }) {
+function Overview({ slug, data, workspace }: { slug:string; data:DashboardData; workspace:Workspace }) {
   const queryClient = useQueryClient(); const [error,setError]=useState(''); const [success,setSuccess]=useState('');
   const act = useMutation({ mutationFn:async(action:string)=>(await api.post(`/workspaces/${slug}/attendance/${action}`)).data,
     onSuccess:(d)=>{ setSuccess(d.message); setError(''); queryClient.invalidateQueries(); }, onError:(e)=>setError(apiError(e)) });
-  const att = data.my_attendance as Attendance|null;
+  const att = data.my_attendance;
+  const [wsName,setWsName]=useState(workspace.name);
+  const canManage = workspace.role==='owner'||workspace.role==='admin';
+  const rename = useMutation({ mutationFn:async()=>(await api.patch(`/workspaces/${slug}`,{name:wsName})).data,
+    onSuccess:(d)=>{ setSuccess(d.message); setError(''); queryClient.invalidateQueries(); }, onError:(e)=>setError(apiError(e)) });
   return <div><Notice error={error} success={success}/>
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <StatCard label="Members" value={data.stats.members} hint={`${data.workspace.members_count}/${data.workspace.member_limit} plan limit`} />
@@ -64,6 +68,11 @@ function Overview({ slug, data }: { slug:string; data:any }) {
         <div className="mt-3 space-y-3">{data.announcements.length===0 ? <p className="text-sm text-zinc-500">No announcements yet.</p> :
           data.announcements.map((a:Announcement)=><div key={a.id}><p className="font-semibold">{a.is_pinned?'📌 ':''}{a.title}</p><p className="text-sm text-zinc-500">{a.body}</p></div>)}</div></Card>
     </div>
+    {canManage && <Card className="mt-6 p-6"><h2 className="font-bold">Workspace settings</h2>
+      <form className="mt-4 flex flex-col gap-3 sm:flex-row" onSubmit={e=>{e.preventDefault(); rename.mutate();}}>
+        <div className="flex-1"><Input label="Workspace name" value={wsName} onChange={e=>setWsName(e.target.value)} required /></div>
+        <Button className="self-end" disabled={rename.isPending || wsName===workspace.name}>Rename workspace</Button></form>
+      <p className="mt-2 text-xs text-zinc-500">The workspace URL stays the same, so existing links keep working.</p></Card>}
     {data.pending_leave_list.length>0 && <Card className="mt-6 p-6"><h2 className="font-bold">Leaves waiting for review</h2>
       <div className="mt-3 space-y-2">{data.pending_leave_list.map((l:Leave)=><p key={l.id} className="text-sm">{l.user?.name} · {l.type?.name} · {dateOnly(l.start_date)} → {dateOnly(l.end_date)}</p>)}</div></Card>}
   </div>;
@@ -72,7 +81,7 @@ function Employees({ slug, workspace }: { slug:string; workspace:Workspace }) {
   const queryClient = useQueryClient(); const { user } = useAuth();
   const [error,setError]=useState(''); const [success,setSuccess]=useState('');
   const [inviteEmail,setInviteEmail]=useState(''); const [inviteRole,setInviteRole]=useState('employee'); const [inviteUrl,setInviteUrl]=useState('');
-  const [deptName,setDeptName]=useState('');
+  const [deptName,setDeptName]=useState(''); const [editingDept,setEditingDept]=useState<Department|null>(null);
   const [editing,setEditing]=useState<Member|null>(null);
   const members = useQuery({ queryKey:['members',slug], queryFn:async()=>(await api.get(`/workspaces/${slug}/members`)).data.data as Member[] });
   const depts = useQuery({ queryKey:['depts',slug], queryFn:async()=>(await api.get(`/workspaces/${slug}/departments`)).data.data as Department[] });
@@ -80,8 +89,12 @@ function Employees({ slug, workspace }: { slug:string; workspace:Workspace }) {
   const refresh = ()=>queryClient.invalidateQueries();
   const invite = useMutation({ mutationFn:async()=>(await api.post(`/workspaces/${slug}/invites`,{email:inviteEmail,role:inviteRole})).data,
     onSuccess:(d)=>{ setInviteUrl(d.data.invite_url); setSuccess('Invite sent. Demo link below.'); setError(''); }, onError:(e)=>setError(apiError(e)) });
-  const addDept = useMutation({ mutationFn:async()=>(await api.post(`/workspaces/${slug}/departments`,{name:deptName})).data,
-    onSuccess:()=>{ setDeptName(''); refresh(); }, onError:(e)=>setError(apiError(e)) });
+  const saveDept = useMutation({ mutationFn:async()=>(editingDept
+      ? await api.patch(`/workspaces/${slug}/departments/${editingDept.id}`,{name:deptName})
+      : await api.post(`/workspaces/${slug}/departments`,{name:deptName})).data,
+    onSuccess:()=>{ setDeptName(''); setEditingDept(null); refresh(); }, onError:(e)=>setError(apiError(e)) });
+  const removeDept = useMutation({ mutationFn:async(id:number)=>(await api.delete(`/workspaces/${slug}/departments/${id}`)).data,
+    onSuccess:refresh, onError:(e)=>setError(apiError(e)) });
   const roleChange = useMutation({ mutationFn:async({id,role}:{id:number;role:string})=>(await api.patch(`/workspaces/${slug}/members/${id}/role`,{role})).data,
     onSuccess:refresh, onError:(e)=>setError(apiError(e)) });
   const remove = useMutation({ mutationFn:async(id:number)=>(await api.delete(`/workspaces/${slug}/members/${id}`)).data,
@@ -97,10 +110,17 @@ function Employees({ slug, workspace }: { slug:string; workspace:Workspace }) {
           <Button className="self-end" disabled={invite.isPending}>Invite</Button></form>
         {inviteUrl && <p className="mt-3 break-all rounded-xl bg-zinc-100 px-3 py-2 text-xs dark:bg-zinc-800">{inviteUrl}</p>}</Card>
       <Card className="p-5"><h2 className="font-bold">Departments</h2>
-        <div className="mt-3 flex flex-wrap gap-2">{depts.data?.map(d=><Badge key={d.id} tone="blue">{d.name} · {d.profiles_count ?? 0}</Badge>)}</div>
-        <form className="mt-4 flex gap-3" onSubmit={e=>{e.preventDefault(); addDept.mutate();}}>
-          <div className="flex-1"><Input label="New department" value={deptName} onChange={e=>setDeptName(e.target.value)} required /></div>
-          <Button className="self-end" disabled={addDept.isPending}>Add</Button></form></Card>
+        <div className="mt-3 space-y-2">{depts.data?.length===0 ? <p className="text-sm text-zinc-500">No departments yet.</p> :
+          depts.data?.map(d=><div key={d.id} className="flex flex-wrap items-center gap-2">
+            <Badge tone="blue">{d.name} · {d.profiles_count ?? 0}</Badge>
+            <Button variant="ghost" onClick={()=>{ setEditingDept(d); setDeptName(d.name); }}>Edit</Button>
+            <Button variant="ghost" onClick={()=>{ if(confirm(`Delete department ${d.name}? Members keep their profile, only the department is cleared.`)) removeDept.mutate(d.id); }}>Delete</Button>
+          </div>)}</div>
+        <form className="mt-4 flex gap-3" onSubmit={e=>{e.preventDefault(); saveDept.mutate();}}>
+          <div className="flex-1"><Input label={editingDept?'Rename department':'New department'} value={deptName} onChange={e=>setDeptName(e.target.value)} required /></div>
+          <Button className="self-end" disabled={saveDept.isPending}>{editingDept?'Save':'Add'}</Button>
+          {editingDept && <Button variant="secondary" className="self-end" onClick={()=>{ setEditingDept(null); setDeptName(''); }}>Cancel</Button>}
+        </form></Card>
     </div>}
     <Card className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm">
       <thead className="border-b border-zinc-200 dark:border-zinc-800"><tr>{['Employee','Role','Department','Job title','Joined','Action'].map(h=><th key={h} className="px-4 py-3 font-semibold">{h}</th>)}</tr></thead>
@@ -171,9 +191,28 @@ function LeaveTab({ slug, workspace }: { slug:string; workspace:Workspace }) {
   const cancel = useMutation({ mutationFn:async(id:number)=>(await api.post(`/workspaces/${slug}/leaves/${id}/cancel`)).data,
     onSuccess:refresh, onError:(e)=>setError(apiError(e)) });
   const canApprove = workspace.role!=='employee';
+  const canManage = workspace.role==='owner'||workspace.role==='admin';
+  const [typeName,setTypeName]=useState(''); const [typeDays,setTypeDays]=useState('10');
+  const [editingType,setEditingType]=useState<LeaveType|null>(null);
+  const saveType = useMutation({ mutationFn:async()=>(editingType
+      ? await api.patch(`/workspaces/${slug}/leave-types/${editingType.id}`,{name:typeName,days_per_year:Number(typeDays)})
+      : await api.post(`/workspaces/${slug}/leave-types`,{name:typeName,days_per_year:Number(typeDays)})).data,
+    onSuccess:(d)=>{ setSuccess(d.message); setError(''); setTypeName(''); setEditingType(null); refresh(); }, onError:(e)=>setError(apiError(e)) });
   return <div><Notice error={error} success={success}/>
     <div className="grid gap-4 sm:grid-cols-3">{types.data?.map(t=>
       <StatCard key={t.id} label={t.name} value={`${t.balance} days`} hint={`${t.used} used of ${t.days_per_year} this year`} />)}</div>
+    {canManage && <Card className="mt-6 p-5"><h2 className="font-bold">Leave types</h2>
+      <div className="mt-3 space-y-2">{types.data?.map(t=><div key={t.id} className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-semibold">{t.name}</span><span className="text-zinc-500">{t.days_per_year} days/year</span>
+        <Button variant="ghost" onClick={()=>{ setEditingType(t); setTypeName(t.name); setTypeDays(String(t.days_per_year)); }}>Edit</Button>
+      </div>)}</div>
+      <form className="mt-4 grid gap-3 sm:grid-cols-[1fr_160px_auto]" onSubmit={e=>{e.preventDefault(); saveType.mutate();}}>
+        <Input label={editingType?'Leave type name':'New leave type'} placeholder="e.g. Maternity Leave" value={typeName} onChange={e=>setTypeName(e.target.value)} required />
+        <Input label="Days per year" type="number" min={0} max={365} value={typeDays} onChange={e=>setTypeDays(e.target.value)} required />
+        <Button className="self-end" disabled={saveType.isPending}>{editingType?'Save':'Add'}</Button>
+      </form>
+      {editingType && <Button variant="secondary" className="mt-3" onClick={()=>{ setEditingType(null); setTypeName(''); }}>Cancel edit</Button>}
+    </Card>}
     <Card className="mt-6 p-5"><h2 className="font-bold">Apply for leave</h2>
       <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5" onSubmit={e=>{e.preventDefault(); apply.mutate();}}>
         <Select label="Type" value={typeId} onChange={e=>setTypeId(e.target.value)}>
@@ -238,7 +277,7 @@ function Billing({ slug, workspace }: { slug:string; workspace:Workspace }) {
           {workspace.role==='owner'?'Upgrade with checkout':'Owner only'}</Button>}
     </Card>)}</div>
     {q.data.transactions.length>0 && <Card className="mt-6 p-5"><h2 className="font-bold">Recent payments</h2>
-      <div className="mt-3 space-y-2">{q.data.transactions.map((t:any)=><p key={t.id} className="flex justify-between text-sm">
+      <div className="mt-3 space-y-2">{q.data.transactions.map((t:BillingTransaction)=><p key={t.id} className="flex justify-between text-sm">
         <span className="capitalize">{t.plan} · {dateTime(t.created_at)}</span><span>{money(t.amount_cents,t.currency)} · <Badge tone={statusTone(t.status)}>{t.status}</Badge></span></p>)}</div></Card>}
   </div>;
 }

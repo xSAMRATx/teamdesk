@@ -49,14 +49,14 @@ class HrController extends ApiController {
  }
  public function storeDepartment(Request $request, Tenant $tenant): JsonResponse {
   $this->ctx->manage($request->user(), $tenant);
-  $data = $request->validate(['name'=>['required','string','max:100'],'description'=>['nullable','string','max:255']]);
+  $data = $request->validate(['name'=>['required','string','max:100',Rule::unique('departments','name')->where('tenant_id',$tenant->id)],'description'=>['nullable','string','max:255']]);
   $dept = Department::create(['tenant_id'=>$tenant->id] + $data);
   return $this->ok($dept,'Department created.',201);
  }
  public function updateDepartment(Request $request, Tenant $tenant, Department $department): JsonResponse {
   $this->ctx->manage($request->user(), $tenant);
   abort_if($department->tenant_id !== $tenant->id, 404);
-  $data = $request->validate(['name'=>['required','string','max:100'],'description'=>['nullable','string','max:255']]);
+  $data = $request->validate(['name'=>['required','string','max:100',Rule::unique('departments','name')->where('tenant_id',$tenant->id)->ignore($department->id)],'description'=>['nullable','string','max:255']]);
   $department->update($data);
   return $this->ok($department,'Department updated.');
  }
@@ -139,8 +139,15 @@ class HrController extends ApiController {
  }
  public function storeLeaveType(Request $request, Tenant $tenant): JsonResponse {
   $this->ctx->manage($request->user(), $tenant);
-  $data = $request->validate(['name'=>['required','string','max:100'],'days_per_year'=>['required','integer','min:0','max:365']]);
+  $data = $request->validate(['name'=>['required','string','max:100',Rule::unique('leave_types','name')->where('tenant_id',$tenant->id)],'days_per_year'=>['required','integer','min:0','max:365']]);
   return $this->ok(LeaveType::create(['tenant_id'=>$tenant->id]+$data),'Leave type created.',201);
+ }
+ public function updateLeaveType(Request $request, Tenant $tenant, LeaveType $leaveType): JsonResponse {
+  $this->ctx->manage($request->user(), $tenant);
+  abort_if($leaveType->tenant_id !== $tenant->id, 404);
+  $data = $request->validate(['name'=>['required','string','max:100',Rule::unique('leave_types','name')->where('tenant_id',$tenant->id)->ignore($leaveType->id)],'days_per_year'=>['required','integer','min:0','max:365']]);
+  $leaveType->update($data);
+  return $this->ok($leaveType,'Leave type updated.');
  }
  public function leaves(Request $request, Tenant $tenant): JsonResponse {
   $role = $this->ctx->active($request->user(), $tenant);

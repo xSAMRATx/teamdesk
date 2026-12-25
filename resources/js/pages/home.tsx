@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, apiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { Workspace } from '../lib/types';
+import { SuperAdminTenant, Workspace } from '../lib/types';
 import { Badge, Button, Card, EmptyState, Input, SkeletonGrid } from '../components/ui';
 const features = [
   ['Multi-tenant workspaces','Every company gets its own isolated workspace, members and HR data.'],
@@ -110,7 +110,7 @@ export function SuperAdminPage() {
     </div>
     <Card className="mt-6 overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm">
       <thead className="border-b border-zinc-200 dark:border-zinc-800"><tr>{['Workspace','Owner','Plan','Members','Status','Action'].map(h=><th key={h} className="px-4 py-3 font-semibold">{h}</th>)}</tr></thead>
-      <tbody>{d.tenants.data.map((t:any)=><tr key={t.id} className="border-b border-zinc-100 dark:border-zinc-800">
+      <tbody>{d.tenants.data.map((t:SuperAdminTenant)=><tr key={t.id} className="border-b border-zinc-100 dark:border-zinc-800">
         <td className="px-4 py-3 font-semibold">{t.name}<span className="block text-xs font-normal text-zinc-500">/{t.slug}</span></td>
         <td className="px-4 py-3">{t.owner?.name}<span className="block text-xs text-zinc-500">{t.owner?.email}</span></td>
         <td className="px-4 py-3 capitalize">{t.plan}</td><td className="px-4 py-3">{t.members_count}</td>
@@ -118,4 +118,23 @@ export function SuperAdminPage() {
         <td className="px-4 py-3"><Button variant="secondary" disabled={toggle.isPending}
           onClick={()=>toggle.mutate({id:t.id,status:t.status==='active'?'suspended':'active'})}>{t.status==='active'?'Suspend':'Activate'}</Button></td>
       </tr>)}</tbody></table></Card></div>;
+}
+
+export function ProfilePage() {
+  const { user, updateUser } = useAuth();
+  const [name,setName]=useState(user?.name ?? ''); const [error,setError]=useState(''); const [success,setSuccess]=useState('');
+  const save = useMutation({ mutationFn:async()=>(await api.patch('/me',{name})).data,
+    onSuccess:(d)=>{ updateUser(d.data); setSuccess(d.message); setError(''); }, onError:(e)=>setError(apiError(e)) });
+  if (!user) return null;
+  return <Card className="mx-auto max-w-md p-8">
+    <h1 className="text-2xl font-extrabold">My profile</h1>
+    <p className="mt-1 text-sm text-zinc-500">{user.email}{user.is_super_admin ? ' · Super admin' : ''}</p>
+    <form className="mt-6 space-y-4" onSubmit={e=>{e.preventDefault(); save.mutate();}}>
+      <Input label="Name" value={name} onChange={e=>setName(e.target.value)} required autoComplete="name" />
+      {error && <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">{error}</p>}
+      {success && <p className="rounded-xl bg-brand-50 px-4 py-3 text-sm text-brand-700 dark:bg-brand-700/20 dark:text-brand-100">{success}</p>}
+      <Button className="w-full" disabled={save.isPending || name===user.name}>Save profile</Button>
+    </form>
+    <p className="mt-4 text-xs text-zinc-500">Job title, phone and department are per workspace — edit them from Employees inside a workspace.</p>
+  </Card>;
 }

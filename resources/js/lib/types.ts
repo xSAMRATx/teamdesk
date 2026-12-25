@@ -9,3 +9,6 @@ export interface Announcement { id:number; title:string; body:string; is_pinned:
 export interface Plan { key:string; name:string; member_limit:number; price_cents:number; currency:string; features:string[] }
 export interface Paginated<T> { data:T[]; current_page:number; last_page:number; total:number }
 export interface AuditLog { id:number; action:string; meta:Record<string,unknown>|null; created_at:string; user?:{id:number;name:string}|null }
+export interface DashboardData { workspace:Workspace; stats:{members:number;departments:number;present_today:number;pending_leaves:number}; my_attendance:Attendance|null; announcements:Announcement[]; pending_leave_list:Leave[] }
+export interface BillingTransaction { id:number; plan:string; amount_cents:number; currency:string; status:string; created_at:string }
+export interface SuperAdminTenant { id:number; name:string; slug:string; plan:string; status:string; members_count:number; owner?:{name:string;email:string}|null }

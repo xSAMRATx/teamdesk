@@ -41,6 +41,7 @@ Route::middleware('auth:sanctum')->group(function () {
  Route::get('/workspaces/{tenant:slug}/attendance', [HrController::class,'attendance']);
  Route::get('/workspaces/{tenant:slug}/leave-types', [HrController::class,'leaveTypes']);
  Route::post('/workspaces/{tenant:slug}/leave-types', [HrController::class,'storeLeaveType']);
+ Route::patch('/workspaces/{tenant:slug}/leave-types/{leaveType}', [HrController::class,'updateLeaveType']);
  Route::get('/workspaces/{tenant:slug}/leaves', [HrController::class,'leaves']);
  Route::post('/workspaces/{tenant:slug}/leaves', [HrController::class,'applyLeave']);
  Route::patch('/workspaces/{tenant:slug}/leaves/{leave}/review', [HrController::class,'reviewLeave']);

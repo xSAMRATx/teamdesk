@@ -1,5 +1,6 @@
 <?php
 namespace App\Http\Controllers\Api;
+use App\Enums\TenantPlan;
 use App\Enums\TenantStatus;
 use App\Models\Tenant;
 use App\Models\User;
@@ -14,7 +15,7 @@ class SuperAdminController extends ApiController {
    'stats'=>[
     'tenants'=>Tenant::count(),
     'users'=>User::count(),
-    'paid_tenants'=>Tenant::where('plan','!=','free')->count(),
+    'paid_tenants'=>Tenant::where('plan','!=',TenantPlan::Free)->count(),
     'suspended_tenants'=>Tenant::where('status',TenantStatus::Suspended)->count(),
    ],
    'tenants'=>Tenant::with('owner:id,name,email')->withCount('members')->latest()->paginate(50),

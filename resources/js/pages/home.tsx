@@ -65,7 +65,7 @@ export function WorkspacesPage() {
       <div className="flex-1"><Input label="New workspace name" placeholder="e.g. Acme Studio" value={name} onChange={e=>setName(e.target.value)} required /></div>
       <Button className="self-end" disabled={create.isPending}>Create workspace</Button></form>
       {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}</Card>
-    <div className="mt-6">{q.isLoading ? <SkeletonGrid/> : q.data?.length===0 ? <EmptyState title="No workspace yet" text="Create your first company workspace above."/> :
+    <div className="mt-6">{q.isLoading ? <SkeletonGrid/> : q.isError ? <EmptyState title="Could not load workspaces" text={apiError(q.error)} /> : q.data?.length===0 ? <EmptyState title="No workspace yet" text="Create your first company workspace above."/> :
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{q.data?.map(w=>
         <Link key={w.id} to={'/w/'+w.slug}><Card className="h-full p-6 transition hover:border-brand-600">
           <div className="flex items-start justify-between gap-2"><h2 className="text-lg font-bold">{w.name}</h2><Badge tone={w.plan==='pro'?'green':'amber'}>{w.plan_name}</Badge></div>

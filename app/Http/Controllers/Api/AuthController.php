@@ -8,6 +8,7 @@ use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 class AuthController extends ApiController {
  public function register(Request $request): JsonResponse {
+  $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
   $data = $request->validate([
    'name'=>['required','string','max:100'],
    'email'=>['required','email','max:150','unique:users,email'],

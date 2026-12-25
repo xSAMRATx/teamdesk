@@ -19,9 +19,10 @@ plus Free/Pro subscription plan limits.
 - Departments + employee profiles
 - Attendance check-in/out, daily list, monthly summary
 - Leave types with yearly balance, apply/approve/reject/cancel, overlap protection
-- Pinned announcements, audit log
+- Pinned announcements, audit log (owner/admin tab in the UI)
 - Free plan 5 members / Pro plan 50 members (plan config is the single source)
 - Demo checkout when no Stripe key is set; signed webhook handler does the upgrade
+- Paid period expiry: `php artisan teamdesk:expire-subscriptions` (scheduled daily; needs the Laravel scheduler cron) downgrades expired workspaces to Free — existing members stay, new invites follow the Free limit
 - Super admin: tenant list, plan/status, suspend/activate
 - Queued email notifications for invites and leave decisions
 

@@ -4,6 +4,7 @@ use App\Enums\LeaveStatus;
 use App\Enums\MemberRole;
 use App\Mail\WorkspaceMail;
 use App\Models\Announcement;
+use App\Models\AuditLog;
 use App\Models\Attendance;
 use App\Models\Department;
 use App\Models\EmployeeProfile;
@@ -15,6 +16,7 @@ use App\Services\AuditService;
 use App\Services\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -77,7 +79,7 @@ class HrController extends ApiController {
   if (! empty($data['department_id']) && ! Department::where('tenant_id',$tenant->id)->whereKey($data['department_id'])->exists()) {
    throw ValidationException::withMessages(['department_id'=>['Department not found in this workspace.']]);
   }
-  if (! $role->canManage()) unset($data['department_id']);
+  if (! $role->canManage()) unset($data['department_id'],$data['joined_at']);
   $profile = EmployeeProfile::updateOrCreate(
    ['tenant_id'=>$tenant->id,'user_id'=>$member->id], $data
   );
@@ -110,6 +112,7 @@ class HrController extends ApiController {
  }
  public function attendance(Request $request, Tenant $tenant): JsonResponse {
   $role = $this->ctx->active($request->user(), $tenant);
+  $request->validate(['date'=>['nullable','date_format:Y-m-d'],'month'=>['nullable','date_format:Y-m']]);
   $query = Attendance::with('user:id,name,email')->where('tenant_id',$tenant->id);
   if (! $role->canApprove()) $query->where('user_id',$request->user()->id);
   if ($request->filled('date')) $query->whereDate('date',$request->date('date'));
@@ -141,6 +144,7 @@ class HrController extends ApiController {
  }
  public function leaves(Request $request, Tenant $tenant): JsonResponse {
   $role = $this->ctx->active($request->user(), $tenant);
+  $request->validate(['status'=>['nullable',Rule::enum(LeaveStatus::class)]]);
   $query = LeaveRequest::with(['user:id,name,email','type:id,name','reviewer:id,name'])->where('tenant_id',$tenant->id);
   if (! $role->canApprove()) $query->where('user_id',$request->user()->id);
   if ($request->filled('status')) $query->where('status',$request->string('status'));
@@ -180,19 +184,24 @@ class HrController extends ApiController {
    'status'=>['required',Rule::in([LeaveStatus::Approved->value,LeaveStatus::Rejected->value])],
    'review_note'=>['nullable','string','max:255'],
   ]);
-  if ($leave->status !== LeaveStatus::Pending) {
-   throw ValidationException::withMessages(['leave'=>['This leave request was already reviewed.']]);
-  }
-  if ($data['status'] === LeaveStatus::Approved->value) {
-   $type = $leave->type;
-   $used = LeaveRequest::where('tenant_id',$tenant->id)->where('user_id',$leave->user_id)
-    ->where('leave_type_id',$type->id)->where('status',LeaveStatus::Approved)
-    ->whereYear('start_date',$leave->start_date->year)->get()->sum(fn ($r) => $r->days());
-   if ($used + $leave->days() > $type->days_per_year) {
-    throw ValidationException::withMessages(['leave'=>['Leave balance is not enough for this request.']]);
+  $leave = DB::transaction(function () use ($request,$tenant,$leave,$data) {
+   Tenant::lockForUpdate()->findOrFail($tenant->id);
+   $locked = LeaveRequest::lockForUpdate()->findOrFail($leave->id);
+   if ($locked->status !== LeaveStatus::Pending) {
+    throw ValidationException::withMessages(['leave'=>['This leave request was already reviewed.']]);
    }
-  }
-  $leave->update(['status'=>$data['status'],'reviewed_by'=>$request->user()->id,'review_note'=>$data['review_note'] ?? null]);
+   if ($data['status'] === LeaveStatus::Approved->value) {
+    $type = $locked->type;
+    $used = LeaveRequest::where('tenant_id',$tenant->id)->where('user_id',$locked->user_id)
+     ->where('leave_type_id',$type->id)->where('status',LeaveStatus::Approved)
+     ->whereYear('start_date',$locked->start_date->year)->get()->sum(fn ($r) => $r->days());
+    if ($used + $locked->days() > $type->days_per_year) {
+     throw ValidationException::withMessages(['leave'=>['Leave balance is not enough for this request.']]);
+    }
+   }
+   $locked->update(['status'=>$data['status'],'reviewed_by'=>$request->user()->id,'review_note'=>$data['review_note'] ?? null]);
+   return $locked;
+  });
   Mail::to($leave->user->email)->queue(new WorkspaceMail('Leave '.$data['status'].' in '.$tenant->name,
    'Your leave was '.$data['status'], $leave->type->name.': '.$leave->start_date->toDateString().' to '.$leave->end_date->toDateString(),
    url('/w/'.$tenant->slug),'Open TeamDesk'));
@@ -202,10 +211,14 @@ class HrController extends ApiController {
  public function cancelLeave(Request $request, Tenant $tenant, LeaveRequest $leave): JsonResponse {
   $this->ctx->active($request->user(), $tenant);
   abort_if($leave->tenant_id !== $tenant->id || $leave->user_id !== $request->user()->id, 404);
-  if ($leave->status !== LeaveStatus::Pending) {
-   throw ValidationException::withMessages(['leave'=>['Only pending leave can be cancelled.']]);
-  }
-  $leave->update(['status'=>LeaveStatus::Cancelled]);
+  $leave = DB::transaction(function () use ($leave) {
+   $locked = LeaveRequest::lockForUpdate()->findOrFail($leave->id);
+   if ($locked->status !== LeaveStatus::Pending) {
+    throw ValidationException::withMessages(['leave'=>['Only pending leave can be cancelled.']]);
+   }
+   $locked->update(['status'=>LeaveStatus::Cancelled]);
+   return $locked;
+  });
   return $this->ok($leave,'Leave cancelled.');
  }
  public function announcements(Request $request, Tenant $tenant): JsonResponse {
@@ -227,6 +240,6 @@ class HrController extends ApiController {
  }
  public function auditLogs(Request $request, Tenant $tenant): JsonResponse {
   $this->ctx->manage($request->user(), $tenant);
-  return $this->ok(\App\Models\AuditLog::with('user:id,name')->where('tenant_id',$tenant->id)->latest()->paginate(50));
+  return $this->ok(AuditLog::with('user:id,name')->where('tenant_id',$tenant->id)->latest()->paginate(50));
  }
 }

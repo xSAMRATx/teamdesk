@@ -1,0 +1,8 @@
+<?php
+namespace App\Models;
+use App\Enums\PaymentStatus; use App\Enums\TenantPlan; use Illuminate\Database\Eloquent\Model;
+class PaymentTransaction extends Model {
+ protected $fillable=['tenant_id','plan','amount_cents','currency','status','provider_session_id','provider_event_id','idempotency_key'];
+ protected function casts(): array { return ['plan'=>TenantPlan::class,'status'=>PaymentStatus::class]; }
+ public function tenant(){ return $this->belongsTo(Tenant::class); }
+}

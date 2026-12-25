@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Controllers\Api;
 use App\Enums\MemberRole;
+use App\Enums\PaymentStatus;
 use App\Enums\TenantPlan;
 use App\Models\PaymentTransaction;
 use App\Models\Tenant;
@@ -18,8 +19,9 @@ class BillingController extends ApiController {
   return $this->ok([
    'workspace'=>$this->tenantData($tenant->loadCount('members'), $role->value),
    'plans'=>collect(config('plans'))->map(fn ($p,$key) => ['key'=>$key]+$p)->values(),
-   'subscription'=>$tenant->subscription,
-   'transactions'=>PaymentTransaction::where('tenant_id',$tenant->id)->latest()->limit(10)->get(),
+   'subscription'=>$role->canManage() ? $tenant->subscription : null,
+   'transactions'=>$role->canManage()
+    ? PaymentTransaction::where('tenant_id',$tenant->id)->latest()->limit(10)->get() : [],
   ]);
  }
  public function checkout(Request $request, Tenant $tenant): JsonResponse {
@@ -43,6 +45,8 @@ class BillingController extends ApiController {
  }
  public function demoConfirm(Request $request, PaymentTransaction $transaction): JsonResponse {
   abort_unless(config('app.env') !== 'production' || config('services.stripe.demo'), 404);
+  abort_unless(str_starts_with((string) $transaction->provider_session_id, 'demo_')
+   && $transaction->status === PaymentStatus::Pending, 404);
   $role = $this->ctx->role($request->user(), $transaction->tenant);
   abort_unless($role === MemberRole::Owner, 403, 'Only the workspace owner can confirm demo payment.');
   $event = $this->billing->demoPayload($transaction);

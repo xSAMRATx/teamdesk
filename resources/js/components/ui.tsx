@@ -1,5 +1,5 @@
 
-import { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
+import { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes, useEffect } from 'react';
 
 export function Button({ variant='primary', className='', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?:'primary'|'secondary'|'danger'|'ghost' }) {
   const styles = {
@@ -38,17 +38,16 @@ export function EmptyState({ title, text }: { title:string; text?:string }) {
 export function SkeletonGrid() {
   return <div className="grid grid-cols-1 gap-4 md:grid-cols-3">{Array.from({length:6}).map((_,i)=><div key={i} className="h-32 animate-pulse rounded-2xl bg-zinc-200 dark:bg-zinc-800" />)}</div>;
 }
-export function Pagination({ page, lastPage, onPage }: { page:number; lastPage:number; onPage:(p:number)=>void }) {
-  if (lastPage<=1) return null;
-  return <div className="mt-8 flex items-center justify-center gap-2">
-    <Button variant="secondary" disabled={page<=1} onClick={()=>onPage(page-1)}>Prev</Button>
-    <span className="text-sm text-zinc-500">Page {page} of {lastPage}</span>
-    <Button variant="secondary" disabled={page>=lastPage} onClick={()=>onPage(page+1)}>Next</Button></div>;
-}
 export function Modal({ open, title, onClose, children }: { open:boolean; title:string; onClose:()=>void; children:ReactNode }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e:KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
   if (!open) return null;
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
-    <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 dark:bg-zinc-900" onClick={(e)=>e.stopPropagation()}>
+    <div role="dialog" aria-modal="true" aria-label={title} className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 dark:bg-zinc-900" onClick={(e)=>e.stopPropagation()}>
       <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-bold">{title}</h2>
       <button onClick={onClose} className="rounded-lg px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label="Close">✕</button></div>
       {children}</div></div>;

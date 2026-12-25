@@ -14,7 +14,8 @@ use App\Models\User;
 use Illuminate\Database\Seeder;
 class DatabaseSeeder extends Seeder {
  public function run(): void {
-  $super = User::updateOrCreate(['email'=>'super@teamdesk.test'],['name'=>'Platform Admin','password'=>'password','is_super_admin'=>true]);
+  $super = User::updateOrCreate(['email'=>'super@teamdesk.test'],['name'=>'Platform Admin','password'=>'password']);
+  $super->forceFill(['is_super_admin'=>true])->save();
   $companies = [
    ['name'=>'Acme Studio','slug'=>'acme-studio','plan'=>TenantPlan::Pro,'prefix'=>'acme'],
    ['name'=>'Beta Labs','slug'=>'beta-labs','plan'=>TenantPlan::Free,'prefix'=>'beta'],

@@ -1,10 +1,14 @@
 <?php
 namespace Tests\Feature;
 use App\Enums\MemberRole;
+use App\Enums\PaymentStatus;
+use App\Enums\SubscriptionStatus;
+use App\Enums\TenantStatus;
 use App\Enums\TenantPlan;
 use App\Models\EmployeeProfile;
 use App\Models\LeaveType;
 use App\Models\PaymentTransaction;
+use App\Models\Subscription;
 use App\Models\Tenant;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -127,5 +131,106 @@ class TeamDeskFlowTest extends TestCase {
   $this->actingAs($owner,'sanctum')->postJson("/api/workspaces/{$tenant->slug}/announcements",['title'=>'Hello','body'=>'Team update','is_pinned'=>true])->assertCreated();
   $this->actingAs($owner,'sanctum')->getJson("/api/workspaces/{$tenant->slug}/announcements")
    ->assertOk()->assertJsonPath('data.data.0.title','Hello');
+ }
+
+ public function test_register_email_is_normalized_and_super_admin_not_mass_assignable(): void {
+  $this->postJson('/api/register',['name'=>'Case','email'=>'  Mixed@Test.dev ','password'=>'password123','password_confirmation'=>'password123','is_super_admin'=>true])
+   ->assertCreated()->assertJsonPath('data.user.email','mixed@test.dev')->assertJsonPath('data.user.is_super_admin',false);
+  $this->postJson('/api/login',['email'=>'MIXED@test.dev','password'=>'password123'])->assertOk();
+  $this->postJson('/api/register',['name'=>'Dup','email'=>'mixed@TEST.dev','password'=>'password123','password_confirmation'=>'password123'])
+   ->assertUnprocessable()->assertJsonValidationErrors('email');
+ }
+ public function test_cross_tenant_ids_return_404(): void {
+  Mail::fake();
+  [$ownerA,$tenantA] = $this->workspace('a2@test.dev');
+  [$ownerB,$tenantB] = $this->workspace('b2@test.dev');
+  $employeeA = $this->addMember($tenantA);
+  $type = LeaveType::where('tenant_id',$tenantA->id)->first();
+  $leave = \App\Models\LeaveRequest::create(['tenant_id'=>$tenantA->id,'user_id'=>$employeeA->id,'leave_type_id'=>$type->id,
+   'start_date'=>now()->addDay()->toDateString(),'end_date'=>now()->addDays(2)->toDateString(),'status'=>'pending']);
+  $announcement = \App\Models\Announcement::create(['tenant_id'=>$tenantA->id,'author_id'=>$ownerA->id,'title'=>'Secret','body'=>'A only']);
+  $this->actingAs($ownerB,'sanctum')->patchJson("/api/workspaces/{$tenantB->slug}/leaves/{$leave->id}/review",['status'=>'approved'])->assertNotFound();
+  $this->actingAs($ownerB,'sanctum')->deleteJson("/api/workspaces/{$tenantB->slug}/announcements/{$announcement->id}")->assertNotFound();
+  $this->actingAs($ownerB,'sanctum')->patchJson("/api/workspaces/{$tenantB->slug}/members/{$ownerA->id}/role",['role'=>'employee'])->assertNotFound();
+  $this->actingAs($ownerB,'sanctum')->patchJson("/api/workspaces/{$tenantB->slug}/employees/{$employeeA->id}",['job_title'=>'Hacked'])->assertNotFound();
+  $this->assertSame('pending',$leave->fresh()->status->value);
+ }
+ public function test_invite_accept_blocked_when_suspended_and_consumed_once(): void {
+  Mail::fake();
+  [$owner,$tenant] = $this->workspace();
+  $invite = $this->actingAs($owner,'sanctum')->postJson("/api/workspaces/{$tenant->slug}/invites",['email'=>'join@test.dev','role'=>'employee']);
+  $token = basename($invite->json('data.invite_url'));
+  $joiner = User::factory()->create(['email'=>'join@test.dev']);
+  $tenant->update(['status'=>TenantStatus::Suspended]);
+  $this->actingAs($joiner,'sanctum')->postJson("/api/invites/{$token}/accept")->assertForbidden();
+  $tenant->update(['status'=>TenantStatus::Active]);
+  $this->actingAs($joiner,'sanctum')->postJson("/api/invites/{$token}/accept")->assertOk();
+  $this->actingAs($joiner,'sanctum')->postJson("/api/invites/{$token}/accept")->assertNotFound();
+  $this->assertSame(2,$tenant->members()->count());
+ }
+ public function test_employee_cannot_see_billing_transactions_or_edit_joined_at(): void {
+  [$owner,$tenant] = $this->workspace();
+  $employee = $this->addMember($tenant);
+  PaymentTransaction::create(['tenant_id'=>$tenant->id,'plan'=>TenantPlan::Pro,'amount_cents'=>2900,'currency'=>'usd',
+   'status'=>PaymentStatus::Paid,'idempotency_key'=>'test-key-1']);
+  $this->actingAs($employee,'sanctum')->getJson("/api/workspaces/{$tenant->slug}/billing")
+   ->assertOk()->assertJsonCount(0,'data.transactions')->assertJsonPath('data.subscription',null);
+  $this->actingAs($owner,'sanctum')->getJson("/api/workspaces/{$tenant->slug}/billing")
+   ->assertOk()->assertJsonCount(1,'data.transactions');
+  $this->actingAs($employee,'sanctum')->patchJson("/api/workspaces/{$tenant->slug}/employees/{$employee->id}",
+   ['job_title'=>'Engineer','joined_at'=>'2020-01-01'])->assertOk();
+  $this->assertNull(EmployeeProfile::where('tenant_id',$tenant->id)->where('user_id',$employee->id)->value('joined_at'));
+ }
+ public function test_demo_confirm_rejects_real_transaction_and_double_checkout(): void {
+  config(['services.stripe.secret'=>null]);
+  [$owner,$tenant] = $this->workspace();
+  $real = PaymentTransaction::create(['tenant_id'=>$tenant->id,'plan'=>TenantPlan::Pro,'amount_cents'=>2900,'currency'=>'usd',
+   'status'=>PaymentStatus::Pending,'provider_session_id'=>'cs_live_real','idempotency_key'=>'test-key-2']);
+  $this->actingAs($owner,'sanctum')->postJson("/api/billing/demo/{$real->id}/confirm")->assertNotFound();
+  $this->assertSame(TenantPlan::Free,$tenant->fresh()->plan);
+  $tenant->update(['plan'=>TenantPlan::Pro]);
+  $this->actingAs($owner,'sanctum')->postJson("/api/workspaces/{$tenant->slug}/billing/checkout",['plan'=>'pro'])
+   ->assertUnprocessable()->assertJsonValidationErrors('plan');
+ }
+ public function test_refund_webhook_full_only_and_no_reupgrade_after_refund(): void {
+  config(['services.stripe.secret'=>null,'services.stripe.webhook_secret'=>'whsec_test_secret']);
+  [$owner,$tenant] = $this->workspace();
+  $this->actingAs($owner,'sanctum')->postJson("/api/workspaces/{$tenant->slug}/billing/checkout",['plan'=>'pro'])->assertOk();
+  $tx = PaymentTransaction::first();
+  $send = function (array $event): void {
+   $payload = json_encode($event); $t = time();
+   $sig = 't='.$t.',v1=bad,v1='.hash_hmac('sha256',$t.'.'.$payload,'whsec_test_secret');
+   $this->call('POST','/api/stripe/webhook',[],[],[],['CONTENT_TYPE'=>'application/json','HTTP_STRIPE_SIGNATURE'=>$sig],$payload)->assertOk();
+  };
+  $completed = ['id'=>'evt_paid','type'=>'checkout.session.completed','data'=>['object'=>[
+   'id'=>$tx->provider_session_id,'payment_status'=>'paid','amount_total'=>$tx->amount_cents,'currency'=>$tx->currency,
+   'metadata'=>['transaction_id'=>(string)$tx->id,'tenant_id'=>(string)$tenant->id,'plan'=>'pro']]]];
+  $send($completed);
+  $this->assertSame(TenantPlan::Pro,$tenant->fresh()->plan);
+  $send(['id'=>'evt_partial','type'=>'charge.refunded','data'=>['object'=>[
+   'amount'=>2900,'amount_refunded'=>100,'metadata'=>['transaction_id'=>(string)$tx->id]]]]);
+  $this->assertSame(TenantPlan::Pro,$tenant->fresh()->plan);
+  $send(['id'=>'evt_refund','type'=>'charge.refunded','data'=>['object'=>[
+   'amount'=>2900,'amount_refunded'=>2900,'metadata'=>['transaction_id'=>(string)$tx->id]]]]);
+  $this->assertSame(TenantPlan::Free,$tenant->fresh()->plan);
+  $completed['id'] = 'evt_replay';
+  $send($completed);
+  $this->assertSame(TenantPlan::Free,$tenant->fresh()->plan);
+  $this->assertSame(PaymentStatus::Refunded,$tx->fresh()->status);
+ }
+ public function test_expired_subscription_downgrades_but_unsubscribed_pro_stays(): void {
+  [$owner,$tenant] = $this->workspace('exp@test.dev',TenantPlan::Pro);
+  Subscription::create(['tenant_id'=>$tenant->id,'plan'=>TenantPlan::Pro,'status'=>SubscriptionStatus::Active,
+   'current_period_end'=>now()->subDay()]);
+  [$owner2,$seededPro] = $this->workspace('seeded@test.dev',TenantPlan::Pro);
+  $this->artisan('teamdesk:expire-subscriptions')->assertSuccessful();
+  $this->assertSame(TenantPlan::Free,$tenant->fresh()->plan);
+  $this->assertSame(SubscriptionStatus::Cancelled,$tenant->subscription->status);
+  $this->assertSame(TenantPlan::Pro,$seededPro->fresh()->plan);
+ }
+ public function test_invalid_query_params_are_rejected(): void {
+  [$owner,$tenant] = $this->workspace();
+  $this->actingAs($owner,'sanctum')->getJson("/api/workspaces/{$tenant->slug}/attendance?month=garbage")->assertUnprocessable();
+  $this->actingAs($owner,'sanctum')->getJson("/api/workspaces/{$tenant->slug}/leaves?status=garbage")->assertUnprocessable();
  }
 }

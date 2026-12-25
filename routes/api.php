@@ -7,8 +7,8 @@ use App\Http\Controllers\Api\TenantController;
 use Illuminate\Support\Facades\Route;
 
 // Auth
-Route::post('/register', [AuthController::class,'register']);
-Route::post('/login', [AuthController::class,'login']);
+Route::post('/register', [AuthController::class,'register'])->middleware('throttle:10,1');
+Route::post('/login', [AuthController::class,'login'])->middleware('throttle:20,1');
 
 // Billing webhook (verified signature only)
 Route::post('/stripe/webhook', [BillingController::class,'webhook']);
@@ -21,7 +21,7 @@ Route::middleware('auth:sanctum')->group(function () {
  // Workspaces
  Route::get('/workspaces', [TenantController::class,'index']);
  Route::post('/workspaces', [TenantController::class,'store']);
- Route::post('/invites/{token}/accept', [TenantController::class,'acceptInvite']);
+ Route::post('/invites/{token}/accept', [TenantController::class,'acceptInvite'])->middleware('throttle:20,1');
  Route::get('/workspaces/{tenant:slug}', [TenantController::class,'show']);
  Route::patch('/workspaces/{tenant:slug}', [TenantController::class,'update']);
  Route::get('/workspaces/{tenant:slug}/members', [TenantController::class,'members']);

@@ -8,3 +8,4 @@ export interface Leave { id:number; start_date:string; end_date:string; reason:s
 export interface Announcement { id:number; title:string; body:string; is_pinned:boolean; created_at:string; author?:{id:number;name:string} }
 export interface Plan { key:string; name:string; member_limit:number; price_cents:number; currency:string; features:string[] }
 export interface Paginated<T> { data:T[]; current_page:number; last_page:number; total:number }
+export interface AuditLog { id:number; action:string; meta:Record<string,unknown>|null; created_at:string; user?:{id:number;name:string}|null }

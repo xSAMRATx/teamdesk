@@ -3,17 +3,18 @@ import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, apiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { Announcement, Attendance, Department, Leave, LeaveType, Member, Paginated, Plan, Workspace } from '../lib/types';
+import { Announcement, Attendance, AuditLog, Department, Leave, LeaveType, Member, Paginated, Plan, Workspace } from '../lib/types';
 import { dateOnly, dateTime, money } from '../lib/format';
 import { Badge, Button, Card, EmptyState, Input, Modal, Select, SkeletonGrid, StatCard, Textarea, statusTone } from '../components/ui';
-type Tab = 'overview'|'employees'|'attendance'|'leave'|'announcements'|'billing';
+type Tab = 'overview'|'employees'|'attendance'|'leave'|'announcements'|'billing'|'audit';
 export function WorkspacePage() {
   const { slug } = useParams(); const [tab,setTab]=useState<Tab>('overview');
   const dash = useQuery({ queryKey:['dash',slug], queryFn:async()=>(await api.get(`/workspaces/${slug}/dashboard`)).data.data });
   if (dash.isLoading) return <SkeletonGrid/>;
   if (dash.isError) return <EmptyState title="Workspace not available" text={apiError(dash.error)} />;
   const w = dash.data.workspace as Workspace;
-  const tabs: [Tab,string][] = [['overview','Overview'],['employees','Employees'],['attendance','Attendance'],['leave','Leave'],['announcements','Announcements'],['billing','Plan & Billing']];
+  const canManage = w.role==='owner'||w.role==='admin';
+  const tabs: [Tab,string][] = [['overview','Overview'],['employees','Employees'],['attendance','Attendance'],['leave','Leave'],['announcements','Announcements'],['billing','Plan & Billing'],...(canManage ? [['audit','Audit Log'] as [Tab,string]] : [])];
   return <div>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><Link to="/workspaces" className="text-sm font-semibold text-brand-600">← All workspaces</Link>
@@ -32,6 +33,7 @@ export function WorkspacePage() {
       {tab==='leave' && <LeaveTab slug={slug!} workspace={w} />}
       {tab==='announcements' && <Announcements slug={slug!} workspace={w} />}
       {tab==='billing' && <Billing slug={slug!} workspace={w} />}
+      {tab==='audit' && canManage && <AuditLogs slug={slug!} />}
     </div>
   </div>;
 }
@@ -138,6 +140,7 @@ function AttendanceTab({ slug }: { slug:string }) {
   const [date,setDate]=useState('');
   const q = useQuery({ queryKey:['attendance',slug,date], queryFn:async()=>(await api.get(`/workspaces/${slug}/attendance`,{params:date?{date}:{}})).data.data });
   if (q.isLoading) return <SkeletonGrid/>;
+  if (q.isError) return <EmptyState title="Could not load attendance" text={apiError(q.error)} />;
   const rows = (q.data.rows as Paginated<Attendance>).data;
   return <div>
     <div className="mb-4 grid gap-4 sm:grid-cols-3">
@@ -221,6 +224,7 @@ function Billing({ slug, workspace }: { slug:string; workspace:Workspace }) {
   const checkout = useMutation({ mutationFn:async(plan:string)=>(await api.post(`/workspaces/${slug}/billing/checkout`,{plan})).data.data,
     onSuccess:(d)=>{ window.location.href = d.checkout_url; }, onError:(e)=>setError(apiError(e)) });
   if (q.isLoading) return <SkeletonGrid/>;
+  if (q.isError) return <EmptyState title="Could not load billing" text={apiError(q.error)} />;
   const plans = q.data.plans as Plan[];
   return <div><Notice error={error}/>
     <p className="mb-4 text-zinc-500">Current plan: <strong className="capitalize text-zinc-900 dark:text-white">{q.data.workspace.plan_name}</strong> · {q.data.workspace.members_count}/{q.data.workspace.member_limit} members used.
@@ -237,4 +241,18 @@ function Billing({ slug, workspace }: { slug:string; workspace:Workspace }) {
       <div className="mt-3 space-y-2">{q.data.transactions.map((t:any)=><p key={t.id} className="flex justify-between text-sm">
         <span className="capitalize">{t.plan} · {dateTime(t.created_at)}</span><span>{money(t.amount_cents,t.currency)} · <Badge tone={statusTone(t.status)}>{t.status}</Badge></span></p>)}</div></Card>}
   </div>;
+}
+
+function AuditLogs({ slug }: { slug:string }) {
+  const q = useQuery({ queryKey:['audit-logs',slug], queryFn:async()=>(await api.get(`/workspaces/${slug}/audit-logs`)).data.data as Paginated<AuditLog> });
+  if (q.isLoading) return <SkeletonGrid/>;
+  if (q.isError) return <EmptyState title="Could not load audit log" text={apiError(q.error)} />;
+  if (!q.data?.data.length) return <EmptyState title="No audit entries yet" text="Workspace actions will appear here." />;
+  return <Card className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm">
+    <thead className="border-b border-zinc-200 dark:border-zinc-800"><tr>{['Action','By','Details','When'].map(h=><th key={h} className="px-4 py-3 font-semibold">{h}</th>)}</tr></thead>
+    <tbody>{q.data.data.map(log=><tr key={log.id} className="border-b border-zinc-100 dark:border-zinc-800">
+      <td className="px-4 py-3 font-semibold capitalize">{log.action.replaceAll('.',' · ').replaceAll('_',' ')}</td>
+      <td className="px-4 py-3">{log.user?.name ?? 'System'}</td>
+      <td className="px-4 py-3 text-zinc-500">{log.meta ? Object.entries(log.meta).map(([k,v])=>`${k}: ${String(v)}`).join(', ') : '—'}</td>
+      <td className="px-4 py-3">{dateTime(log.created_at)}</td></tr>)}</tbody></table></Card>;
 }

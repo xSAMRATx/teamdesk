@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Controllers\Api;
 use App\Enums\MemberRole;
+use App\Enums\TenantStatus;
 use App\Mail\WorkspaceMail;
 use App\Models\EmployeeProfile;
 use App\Models\Invitation;
@@ -91,21 +92,27 @@ class TenantController extends ApiController {
   return $this->ok(['id'=>$invitation->id,'email'=>$email,'role'=>$data['role'],'invite_url'=>$url,'expires_at'=>$invitation->expires_at],'Invite sent.',201);
  }
  public function acceptInvite(Request $request, string $token): JsonResponse {
-  $invitation = Invitation::with('tenant')->where('token_hash',hash('sha256',$token))->first();
-  abort_if(! $invitation || $invitation->accepted_at || $invitation->expires_at->isPast(), 404, 'Invite is invalid or expired.');
-  if (strtolower($request->user()->email) !== $invitation->email) {
+  $found = Invitation::where('token_hash',hash('sha256',$token))->first();
+  abort_if(! $found, 404, 'Invite is invalid or expired.');
+  if (strtolower($request->user()->email) !== $found->email) {
    throw ValidationException::withMessages(['email'=>['This invite was sent to a different email address.']]);
   }
-  $tenant = $invitation->tenant;
-  if (! $tenant->members()->whereKey($request->user()->id)->exists()) {
-   $this->ctx->ensureMemberCapacity($tenant);
-   DB::transaction(function () use ($request,$tenant,$invitation) {
+  [$tenant,$role] = DB::transaction(function () use ($request,$found) {
+   $tenant = Tenant::lockForUpdate()->findOrFail($found->tenant_id);
+   $invitation = Invitation::lockForUpdate()->findOrFail($found->id);
+   abort_if($invitation->accepted_at || $invitation->expires_at->isPast(), 404, 'Invite is invalid or expired.');
+   abort_if($tenant->status === TenantStatus::Suspended, 403, 'Workspace is suspended. Contact support.');
+   $existing = $tenant->members()->whereKey($request->user()->id)->first();
+   if (! $existing) {
+    $this->ctx->ensureMemberCapacity($tenant);
     $tenant->members()->attach($request->user()->id,['role'=>$invitation->role->value]);
     EmployeeProfile::firstOrCreate(['tenant_id'=>$tenant->id,'user_id'=>$request->user()->id],['joined_at'=>now()->toDateString()]);
-    $invitation->update(['accepted_at'=>now()]);
-   });
-  }
-  return $this->ok($this->tenantData($tenant->loadCount('members'), $invitation->role->value),'Welcome to '.$tenant->name.'.');
+   }
+   $invitation->update(['accepted_at'=>now()]);
+   return [$tenant, $existing?->pivot->role ?? $invitation->role->value];
+  });
+  $this->audit->log($tenant->id,$request->user()->id,'member.invite_accepted');
+  return $this->ok($this->tenantData($tenant->loadCount('members'), $role),'Welcome to '.$tenant->name.'.');
  }
  public function updateMemberRole(Request $request, Tenant $tenant, User $member): JsonResponse {
   $myRole = $this->ctx->manage($request->user(), $tenant);

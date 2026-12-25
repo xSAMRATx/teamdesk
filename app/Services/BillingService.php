@@ -16,6 +16,10 @@ class BillingService {
   if ($def['price_cents'] <= 0) {
    throw ValidationException::withMessages(['plan' => ['This plan is free and needs no checkout.']]);
   }
+  $current = $tenant->subscription;
+  if ($tenant->plan === $plan && (! $current || $current->current_period_end?->isFuture())) {
+   throw ValidationException::withMessages(['plan' => ['This workspace is already on the '.$def['name'].' plan.']]);
+  }
   $tx = PaymentTransaction::create([
    'tenant_id'=>$tenant->id,'plan'=>$plan,'amount_cents'=>$def['price_cents'],'currency'=>$def['currency'],
    'status'=>PaymentStatus::Pending,'idempotency_key'=>(string) Str::uuid(),
@@ -35,6 +39,7 @@ class BillingService {
     'metadata[transaction_id]'=>(string) $tx->id,
     'metadata[tenant_id]'=>(string) $tenant->id,
     'metadata[plan]'=>$plan->value,
+    'payment_intent_data[metadata][transaction_id]'=>(string) $tx->id,
     'line_items[0][quantity]'=>1,
     'line_items[0][price_data][currency]'=>$def['currency'],
     'line_items[0][price_data][unit_amount]'=>$def['price_cents'],
@@ -49,15 +54,17 @@ class BillingService {
  }
  public function verifySignature(string $payload, ?string $header, ?string $secret): bool {
   if (! $header || ! $secret) return false;
-  $parts = [];
+  $timestamp = null; $signatures = [];
   foreach (explode(',', $header) as $part) {
    [$k,$v] = array_pad(explode('=', $part, 2), 2, '');
-   $parts[trim($k)] = trim($v);
+   if (trim($k) === 't') $timestamp = trim($v);
+   if (trim($k) === 'v1') $signatures[] = trim($v);
   }
-  if (! isset($parts['t'], $parts['v1'])) return false;
-  if (abs(time() - (int) $parts['t']) > 300) return false;
-  $expected = hash_hmac('sha256', $parts['t'].'.'.$payload, $secret);
-  return hash_equals($expected, $parts['v1']);
+  if (! $timestamp || $signatures === []) return false;
+  if (abs(time() - (int) $timestamp) > 300) return false;
+  $expected = hash_hmac('sha256', $timestamp.'.'.$payload, $secret);
+  foreach ($signatures as $signature) if (hash_equals($expected, $signature)) return true;
+  return false;
  }
  public function handleEvent(array $event): void {
   $type = $event['type'] ?? '';
@@ -71,31 +78,41 @@ class BillingService {
  private function markPaid(?string $eventId, array $session): void {
   DB::transaction(function () use ($eventId, $session) {
    $tx = PaymentTransaction::where('provider_session_id', $session['id'] ?? '')
-    ->orWhere('id', $session['metadata']['transaction_id'] ?? 0)
     ->lockForUpdate()->first();
-   if (! $tx || $tx->status === PaymentStatus::Paid) return;
+   if (! $tx || $tx->status !== PaymentStatus::Pending) return;
+   if (isset($session['metadata']['transaction_id'])
+    && (int) $session['metadata']['transaction_id'] !== $tx->id) return;
+   if (isset($session['metadata']['plan'])
+    && $session['metadata']['plan'] !== $tx->plan->value) return;
    if ((int) ($session['amount_total'] ?? -1) !== $tx->amount_cents) return;
    if (strtolower((string) ($session['currency'] ?? '')) !== strtolower($tx->currency)) return;
    if ((int) ($session['metadata']['tenant_id'] ?? $tx->tenant_id) !== $tx->tenant_id) return;
    $tx->update(['status'=>PaymentStatus::Paid,'provider_event_id'=>$eventId]);
    $tenant = Tenant::lockForUpdate()->findOrFail($tx->tenant_id);
    $tenant->update(['plan'=>$tx->plan]);
+   $periodEnd = $tenant->subscription?->current_period_end;
    Subscription::create([
     'tenant_id'=>$tenant->id,'plan'=>$tx->plan,'status'=>SubscriptionStatus::Active,
-    'current_period_end'=>now()->addMonth(),
+    'current_period_end'=>($periodEnd?->isFuture() ? $periodEnd : now())->addMonth(),
    ]);
   });
  }
  private function markRefunded(?string $eventId, array $charge): void {
+  if ((int) ($charge['amount_refunded'] ?? 0) < (int) ($charge['amount'] ?? PHP_INT_MAX)) return;
+  $txId = $charge['metadata']['transaction_id'] ?? null;
   $sessionId = $charge['metadata']['session_id'] ?? null;
-  if (! $sessionId) return;
-  DB::transaction(function () use ($eventId, $sessionId) {
-   $tx = PaymentTransaction::where('provider_session_id', $sessionId)->lockForUpdate()->first();
+  if (! $txId && ! $sessionId) return;
+  DB::transaction(function () use ($eventId, $txId, $sessionId) {
+   $tx = PaymentTransaction::when($txId, fn ($q) => $q->whereKey($txId))
+    ->when(! $txId, fn ($q) => $q->where('provider_session_id', $sessionId))
+    ->lockForUpdate()->first();
    if (! $tx || $tx->status !== PaymentStatus::Paid) return;
    $tx->update(['status'=>PaymentStatus::Refunded,'provider_event_id'=>$eventId]);
    $tenant = Tenant::lockForUpdate()->findOrFail($tx->tenant_id);
-   $tenant->update(['plan'=>TenantPlan::Free]);
-   $tenant->subscription()?->update(['status'=>SubscriptionStatus::Cancelled]);
+   if ($tenant->plan === $tx->plan) {
+    $tenant->update(['plan'=>TenantPlan::Free]);
+    $tenant->subscription()?->update(['status'=>SubscriptionStatus::Cancelled]);
+   }
   });
  }
  public function demoPayload(PaymentTransaction $tx): array {
